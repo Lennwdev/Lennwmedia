@@ -1,36 +1,11 @@
 import * as THREE from 'three';
-import { buildBodyFrame, LANDMARK_COUNT, LM, type BodyFrame } from '../body';
 import { GarmentRig } from '../garment/garmentRig';
-import type { GarmentSpec } from '../garment/spec';
+import type { Garment } from '../garment/garment';
+import { MANNEQUIN } from '../garment/mannequin';
+import type { BodyFrame } from '../body';
 import { setupLighting } from './lighting';
 
-/**
- * Maniquí invisible ("ghost mannequin", como en la fotografía de e-commerce):
- * una pose canónica con la que el mismo motor genera las fotos de producto.
- * Así la ficha y el probador muestran exactamente la misma prenda 3D.
- */
-function mannequinBody(): BodyFrame {
-  const p = new Float32Array(LANDMARK_COUNT * 3);
-  const set = (i: number, x: number, y: number, z: number) => p.set([x, y, z], i * 3);
-  set(LM.NOSE, 0, 235, 70);
-  set(LM.L_EAR, 72, 245, -5);
-  set(LM.R_EAR, -72, 245, -5);
-  set(LM.L_SHOULDER, 170, 0, 0);
-  set(LM.R_SHOULDER, -170, 0, 0);
-  set(LM.L_ELBOW, 235, -285, -15);
-  set(LM.R_ELBOW, -235, -285, -15);
-  set(LM.L_WRIST, 262, -540, 25);
-  set(LM.R_WRIST, -262, -540, 25);
-  set(LM.L_INDEX, 270, -610, 35);
-  set(LM.R_INDEX, -270, -610, 35);
-  set(LM.L_PINKY, 285, -595, 20);
-  set(LM.R_PINKY, -285, -595, 20);
-  set(LM.L_HIP, 105, -500, 0);
-  set(LM.R_HIP, -105, -500, 0);
-  return buildBodyFrame(p);
-}
-
-const BODY = mannequinBody();
+const BODY = MANNEQUIN;
 const CENTER_Y = 230;
 
 function buildScene(renderer: THREE.WebGLRenderer) {
@@ -51,9 +26,9 @@ function configureRenderer(r: THREE.WebGLRenderer) {
   r.toneMapping = THREE.NeutralToneMapping;
 }
 
-function makeRig(spec: GarmentSpec): GarmentRig {
-  const rig = new GarmentRig(spec);
-  rig.update(BODY, false);
+function makeRig(garment: Garment, body = BODY): GarmentRig {
+  const rig = new GarmentRig(garment);
+  rig.update(body, false);
   rig.group.position.y = CENTER_Y;
   return rig;
 }
@@ -63,8 +38,15 @@ let thumbCtx: { renderer: THREE.WebGLRenderer; scene: THREE.Scene; camera: THREE
 const thumbCache = new Map<string, string>();
 let queue = Promise.resolve();
 
-export function renderThumbnail(spec: GarmentSpec, width = 480, height = 600, angle = -0.35): Promise<string> {
-  const key = `${JSON.stringify(spec)}|${width}|${height}|${angle}`;
+export function renderThumbnail(
+  garment: Garment,
+  width = 480,
+  height = 600,
+  angle = -0.35,
+  background?: string,
+  body?: BodyFrame,
+): Promise<string> {
+  const key = `${garment.id}|${JSON.stringify(garment.spec)}|${width}|${height}|${angle}|${background}|${body ? 'b' : ''}`;
   const hit = thumbCache.get(key);
   if (hit) return Promise.resolve(hit);
   const job = queue.then(
@@ -81,11 +63,13 @@ export function renderThumbnail(spec: GarmentSpec, width = 480, height = 600, an
           renderer.setSize(width, height, false);
           camera.aspect = width / height;
           camera.updateProjectionMatrix();
-          const rig = makeRig(spec);
+          const rig = makeRig(garment, body);
+          if (background) renderer.setClearColor(background, 1);
           pivot.rotation.y = angle;
           pivot.add(rig.group);
           renderer.render(scene, camera);
-          const url = renderer.domElement.toDataURL('image/png');
+          const url = background ? renderer.domElement.toDataURL('image/jpeg', 0.92) : renderer.domElement.toDataURL('image/png');
+          renderer.setClearColor(0x000000, 0);
           pivot.remove(rig.group);
           rig.dispose();
           thumbCache.set(key, url);
@@ -148,12 +132,12 @@ export class ProductViewer {
     this.dragging = false;
   };
 
-  setGarment(spec: GarmentSpec) {
+  setGarment(garment: Garment) {
     if (this.rig) {
       this.pivot.remove(this.rig.group);
       this.rig.dispose();
     }
-    this.rig = makeRig(spec);
+    this.rig = makeRig(garment);
     this.pivot.add(this.rig.group);
   }
 

@@ -15,6 +15,9 @@ const MODELS = {
     'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/latest/pose_landmarker_lite.task',
   'pose_landmarker_full.task':
     'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/latest/pose_landmarker_full.task',
+  // Segmentador de objetos (escáner de prendas: prendas claras sobre fondo claro).
+  'magic_touch.tflite':
+    'https://storage.googleapis.com/mediapipe-models/interactive_segmenter/magic_touch/float32/latest/magic_touch.tflite',
 };
 
 if (existsSync(wasmSrc)) {

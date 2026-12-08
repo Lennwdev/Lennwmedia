@@ -181,32 +181,37 @@ export class TorsoShape {
 /**
  * Barrido de un tubo a lo largo de una curva con marcos de transporte paralelo
  * (sin giros bruscos). Se usa para mangas, capucha y oclusores de brazos.
+ *
+ * - `thetas`: ángulo de cada columna de vértices (θ = 0 apunta a `initialNormal`,
+ *   es decir, al frente). Puede repetir ángulos para separar tiras de UV.
+ * - `fractions`: posición de cada fila a lo largo de la curva (0..1); por
+ *   defecto, reparto uniforme.
  */
 export function sweepTube(
   curve: THREE.Curve<THREE.Vector3>,
   rows: number,
-  cols: number,
-  radiusAt: (along: number, theta: number) => number,
+  thetas: ArrayLike<number>,
+  radiusAt: (row: number, theta: number) => number,
   initialNormal: THREE.Vector3,
   positions: Float32Array,
-  offset = 0,
+  fractions?: ArrayLike<number>,
 ): void {
   const T = new THREE.Vector3();
   const N = new THREE.Vector3().copy(initialNormal);
   const B = new THREE.Vector3();
   const c = new THREE.Vector3();
-  let k = offset;
+  let k = 0;
   for (let i = 0; i < rows; i++) {
-    const along = i / (rows - 1);
+    const along = THREE.MathUtils.clamp(fractions ? fractions[i] : i / (rows - 1), 0, 1);
     curve.getPointAt(along, c);
     curve.getTangentAt(along, T);
     N.addScaledVector(T, -N.dot(T));
     if (N.lengthSq() < 1e-8) N.set(T.y, -T.x, 0);
     N.normalize();
     B.crossVectors(T, N);
-    for (let j = 0; j <= cols; j++) {
-      const theta = (j / cols) * Math.PI * 2;
-      const r = radiusAt(along, theta);
+    for (let j = 0; j < thetas.length; j++) {
+      const theta = thetas[j];
+      const r = radiusAt(i, theta);
       const ct = Math.cos(theta);
       const st = Math.sin(theta);
       positions[k++] = c.x + (N.x * ct - B.x * st) * r;
@@ -214,6 +219,48 @@ export function sweepTube(
       positions[k++] = c.z + (N.z * ct - B.z * st) * r;
     }
   }
+}
+
+/** Columnas de un anillo completo (0..2π, con la costura duplicada). */
+export function ringThetas(cols: number): Float32Array {
+  return Float32Array.from({ length: cols + 1 }, (_, j) => (j / cols) * Math.PI * 2);
+}
+
+/**
+ * Columnas en dos tiras, delantera (-π/2..π/2) y trasera (π/2..3π/2), con los
+ * bordes duplicados: cada mitad puede leer una zona distinta de la textura.
+ */
+export function splitThetas(cols: number): { thetas: Float32Array; strips: number[]; front: boolean[] } {
+  const half = cols / 2;
+  const thetas: number[] = [];
+  const front: boolean[] = [];
+  for (let j = 0; j <= half; j++) {
+    thetas.push(-Math.PI / 2 + (j / half) * Math.PI);
+    front.push(true);
+  }
+  for (let j = 0; j <= half; j++) {
+    thetas.push(Math.PI / 2 + (j / half) * Math.PI);
+    front.push(false);
+  }
+  return { thetas: Float32Array.from(thetas), strips: [half + 1, half + 1], front };
+}
+
+/** Índices para filas × columnas agrupadas en tiras independientes. */
+export function stripIndex(rows: number, strips: number[]): number[] {
+  const idx: number[] = [];
+  const stride = strips.reduce((a, b) => a + b, 0);
+  let start = 0;
+  for (const n of strips) {
+    for (let i = 0; i < rows - 1; i++) {
+      for (let j = start; j < start + n - 1; j++) {
+        const a = i * stride + j;
+        const b = (i + 1) * stride + j;
+        idx.push(a, b, a + 1, a + 1, b, b + 1);
+      }
+    }
+    start += n;
+  }
+  return idx;
 }
 
 export function tubeUVs(rows: number, cols: number): Float32Array {

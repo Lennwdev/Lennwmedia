@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { buildBodyFrame, LANDMARK_COUNT, LM, SILHOUETTE_LEVELS, type BodyFrame } from './body';
 import { BodyProxy } from './garment/bodyProxy';
 import { GarmentRig } from './garment/garmentRig';
-import type { GarmentSpec } from './garment/spec';
+import type { Garment } from './garment/garment';
 import { LightEstimator, setupLighting, type StudioLights } from './render/lighting';
 import { PointFilterBank } from './tracking/oneEuro';
 import { PoseTracker, type FrameSource, type ModelVariant, type PoseFrame, type PoseMask } from './tracking/poseTracker';
@@ -120,7 +120,7 @@ export class TryOnSession {
   private reliefMaterial = new THREE.MeshNormalMaterial();
   private proxy = new BodyProxy();
   private rig: GarmentRig | null = null;
-  private garmentSpec: GarmentSpec | null = null;
+  private garment: Garment | null = null;
 
   private tracker: PoseTracker | null = null;
   private model: ModelVariant = preferredModel();
@@ -277,14 +277,14 @@ export class TryOnSession {
     }
   }
 
-  setGarment(spec: GarmentSpec): void {
-    if (this.garmentSpec === spec) return;
-    this.garmentSpec = spec;
+  setGarment(garment: Garment): void {
+    if (this.garment === garment) return;
+    this.garment = garment;
     if (this.rig) {
       this.scene.remove(this.rig.group);
       this.rig.dispose();
     }
-    this.rig = new GarmentRig(spec);
+    this.rig = new GarmentRig(garment);
     this.rig.setWireframe(this.debug.wireframe);
     this.rig.group.visible = false;
     this.scene.add(this.rig.group);

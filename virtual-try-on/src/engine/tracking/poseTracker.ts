@@ -24,25 +24,25 @@ export interface PoseFrame {
 }
 
 const MEDIAPIPE_VERSION = '1.3.0';
-const REMOTE_WASM = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MEDIAPIPE_VERSION}/wasm`;
+export const REMOTE_WASM = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MEDIAPIPE_VERSION}/wasm`;
 const REMOTE_MODEL = (v: ModelVariant) =>
   `https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_${v}/float16/latest/pose_landmarker_${v}.task`;
 
 /**
- * Busca el modelo servido junto a la app: primero el `.task` original y, si el
- * hosting no admite ese formato, una copia en base64 (`.task.b64.txt`, la genera
- * `npm run build:portable`). Devuelve null si no hay ninguno.
+ * Busca un modelo servido junto a la app: primero el binario original y, si el
+ * hosting no admite ese formato, una copia en base64 (`<archivo>.b64.txt`, la
+ * genera `npm run build:portable`). Devuelve null si no hay ninguno.
  */
-async function loadLocalModel(stem: string): Promise<{ modelAssetPath?: string; modelAssetBuffer?: Uint8Array } | null> {
+export async function loadLocalModel(path: string): Promise<{ modelAssetPath?: string; modelAssetBuffer?: Uint8Array } | null> {
   try {
-    const res = await fetch(`${stem}.task`, { method: 'HEAD' });
+    const res = await fetch(path, { method: 'HEAD' });
     const type = res.headers.get('content-type') ?? '';
-    if (res.ok && !type.includes('text/html')) return { modelAssetPath: `${stem}.task` };
+    if (res.ok && !type.includes('text/html')) return { modelAssetPath: path };
   } catch {
     /* sigue con la copia base64 */
   }
   try {
-    const res = await fetch(`${stem}.task.b64.txt`);
+    const res = await fetch(`${path}.b64.txt`);
     if (!res.ok) return null;
     const bin = atob((await res.text()).trim());
     const bytes = new Uint8Array(bin.length);
@@ -87,7 +87,7 @@ export class PoseTracker {
   async init(variant: ModelVariant, forceCPU = false): Promise<void> {
     const base = import.meta.env.BASE_URL;
     const localWasm = `${base}mediapipe/wasm`;
-    const localModel = await loadLocalModel(`${base}models/pose_landmarker_${variant}`);
+    const localModel = await loadLocalModel(`${base}models/pose_landmarker_${variant}.task`);
     type Attempt = { wasm: string; model: { modelAssetPath?: string; modelAssetBuffer?: Uint8Array }; delegate: 'GPU' | 'CPU' };
     let attempts: Attempt[] = [];
     for (const delegate of ['GPU', 'CPU'] as const) {

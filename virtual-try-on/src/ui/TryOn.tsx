@@ -7,11 +7,12 @@ import {
   type SessionStatus,
   type TryOnSource,
 } from '../engine/tryOnSession';
-import { CATALOG, formatPrice, garmentSpec, type Product } from '../store/catalog';
+import { formatPrice, photoUrl, type Product } from '../store/catalog';
 import { IconBag, IconCamera, IconClose, IconDownload, IconFlip, IconLayers, IconShare, IconShield, IconUpload } from './icons';
-import { Thumbnail } from './Thumbnail';
+import { useScan } from './useScan';
 
 interface Props {
+  products: Product[];
   product: Product;
   color: number;
   onChange: (p: Product, color: number) => void;
@@ -41,7 +42,7 @@ const PHASE_TEXT: Record<string, string> = {
   'starting-source': 'Iniciando la cámara…',
 };
 
-export function TryOn({ product, color, onChange, onClose, onAddToCart }: Props) {
+export function TryOn({ products, product, color, onChange, onClose, onAddToCart }: Props) {
   const stageRef = useRef<HTMLDivElement>(null);
   const sessionRef = useRef<TryOnSession | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -66,9 +67,14 @@ export function TryOn({ product, color, onChange, onClose, onAddToCart }: Props)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // La prenda 3D sale de la foto del producto (se escanea una vez y se cachea).
+  const scan = useScan(product, color);
   useEffect(() => {
-    sessionRef.current?.setGarment(garmentSpec(product, color));
-  }, [product, color]);
+    if (scan.result) sessionRef.current?.setGarment(scan.result.garment);
+  }, [scan.result]);
+  useEffect(() => {
+    if (scan.error) setToast(`No se pudo convertir la foto: ${scan.error}`);
+  }, [scan.error]);
 
   useEffect(() => {
     sessionRef.current?.setDebug(debug);
@@ -142,7 +148,8 @@ export function TryOn({ product, color, onChange, onClose, onAddToCart }: Props)
         <div className="tryon-title glass">
           <strong>{product.name}</strong>
           <span>
-            {product.colorways[color].name} · {formatPrice(product.price)}
+            {product.colorways[color].name}
+            {product.price > 0 && ` · ${formatPrice(product.price)}`}
           </span>
         </div>
         <button
@@ -248,13 +255,18 @@ export function TryOn({ product, color, onChange, onClose, onAddToCart }: Props)
         </div>
       )}
 
-      {running && metrics?.hint && <div className="hint glass">{metrics.hint}</div>}
+      {running && !scan.result && !scan.error && (
+        <div className="hint glass">
+          <span className="spinner" /> Convirtiendo la foto en prenda 3D…
+        </div>
+      )}
+      {running && scan.result && metrics?.hint && <div className="hint glass">{metrics.hint}</div>}
       {toast && <div className="toast">{toast}</div>}
 
       {/* Panel inferior: cambiar prenda, color y capturar */}
       <footer className="tryon-bottom" hidden={!running}>
         <div className="rail" role="list">
-          {CATALOG.map((p) => (
+          {products.map((p) => (
             <button
               key={p.id}
               role="listitem"
@@ -262,7 +274,7 @@ export function TryOn({ product, color, onChange, onClose, onAddToCart }: Props)
               onClick={() => onChange(p, 0)}
               title={p.name}
             >
-              <Thumbnail spec={garmentSpec(p, p.id === product.id ? color : 0)} alt={p.name} />
+              <img src={photoUrl(p, p.id === product.id ? color : 0)} alt={p.name} draggable={false} />
             </button>
           ))}
         </div>

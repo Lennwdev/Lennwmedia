@@ -4,7 +4,7 @@ import { readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const dir = join(process.cwd(), 'dist/models');
-for (const f of readdirSync(dir).filter((n) => n.endsWith('.task'))) {
+for (const f of readdirSync(dir).filter((n) => n.endsWith('.task') || n.endsWith('.tflite'))) {
   writeFileSync(join(dir, `${f}.b64.txt`), readFileSync(join(dir, f)).toString('base64'));
   rmSync(join(dir, f));
   console.log(`[portable] ${f} → ${f}.b64.txt`);

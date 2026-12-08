@@ -2,16 +2,19 @@
 
 Una tienda simulada, **LNW Studio**, con un catálogo de 8 prendas. Al pulsar **Probar** se abre la cámara y la prenda aparece en 3D sobre el cuerpo en tiempo real. Sigue la postura y los brazos, tiene volumen, la mano tapa la tela cuando pasa por delante, y se adapta a la forma del torso.
 
-Todo el procesamiento de imagen ocurre **en el navegador**: ningún fotograma sale del dispositivo.
+**Las prendas salen de las fotos normales (2D) de la tienda.** No hace falta ningún modelo 3D: el escáner convierte cada foto de producto en una prenda 3D lista para el probador (opción B). En el catálogo, el botón **Prueba con la foto de una prenda** permite subir cualquier foto de producto y probársela al momento.
+
+Todo el procesamiento de imagen ocurre **en el navegador**: ningún fotograma ni foto sale del dispositivo.
 
 ## Cómo ejecutarlo
 
 ```bash
 cd virtual-try-on
-npm install          # el postinstall copia el WASM de MediaPipe y descarga los modelos (~15 MB)
+npm install          # el postinstall copia el WASM de MediaPipe y descarga los modelos (~21 MB)
 npm run dev          # http://localhost:5173 (localhost permite usar la cámara)
 npm run dev:https    # HTTPS en la red local, para probar desde el móvil (acepta el certificado)
 npm run build        # build de producción en dist/
+npm run build:portable  # build para hostings que no sirven .task/.tflite (modelos en base64)
 ```
 
 Parámetros de URL útiles para pruebas:
@@ -35,7 +38,15 @@ src/
 │   │   ├── poseTracker.ts     MediaPipe Pose Landmarker (33 puntos 3D + máscara), GPU con respaldo a CPU
 │   │   ├── oneEuro.ts         Filtro One Euro contra el temblor
 │   │   └── silhouette.ts      Mide el contorno real del torso en la máscara de segmentación
+│   ├── scan/                  Foto de producto 2D → prenda 3D (opción B)
+│   │   ├── segment.ts         Recorte: transparencia, color de fondo con barrera de bordes o IA
+│   │   ├── objectSegmenter.ts Respaldo con IA (MediaPipe MagicTouch), solo si el recorte por color falla
+│   │   ├── analyze.ts         Lectura del contorno: cuello, hombros, sisas, bajo, eje y ancho de cada manga
+│   │   ├── atlas.ts           Textura: delantero (la foto con sangrado) + espalda (tela continuada)
+│   │   └── scanGarment.ts     Medidas → GarmentSpec y mapeo UV de la foto sobre la malla
 │   ├── garment/
+│   │   ├── garment.ts         Garment = medidas + (opcional) foto mapeada
+│   │   ├── mannequin.ts       Maniquí canónico (visor de producto y escáner)
 │   │   ├── spec.ts            Definición paramétrica de una prenda
 │   │   ├── geometry.ts        Superficie del torso F(u, σ) y barrido de tubos (mangas)
 │   │   ├── garmentRig.ts      Malla de la prenda reconstruida cada fotograma + inercia en el bajo
@@ -44,9 +55,33 @@ src/
 │   └── render/
 │       ├── lighting.ts        Iluminación de estudio + estimación de la luz ambiente del vídeo
 │       └── productRenderer.ts Fotos de producto y visor 3D con el mismo motor ("ghost mannequin")
-├── store/catalog.ts           Catálogo de la tienda simulada
-└── ui/                        React: catálogo, ficha de producto, probador
+├── store/catalog.ts           Catálogo de la tienda simulada (fotos en public/catalog)
+├── lab/lab.ts                 Laboratorio del escáner (solo desarrollo: /lab.html)
+└── ui/                        React: catálogo, ficha (foto · 3D · cómo se escanea), probador
 ```
+
+### De la foto de la tienda a la prenda 3D
+
+El escáner trabaja con la foto que ya tiene cualquier tienda online: una prenda superior de frente, plana o en maniquí invisible, sobre fondo liso. Tarda 0,2–1 s por foto en el dispositivo y el resultado se cachea.
+
+1. **Recorte.** Si la foto es un PNG con transparencia se usa tal cual. Si no, el fondo se modela con los píxeles del borde y se inunda desde fuera: el relleno no cruza bordes marcados (Sobel). Los huecos grandes del color del fondo se respetan (p. ej. entre manga y cuerpo). Si la prenda es del color del fondo (camiseta blanca sobre blanco), se usa un segmentador de IA en el dispositivo, y solo si lo que añade no es fondo plano.
+2. **Contorno.**
+   - Eje central.
+   - Axilas: el primer ensanche brusco al subir desde la cintura. Si el cuerpo se estrecha de golpe, es una prenda sin mangas.
+   - Línea de hombros, cuello y bajo (recto o curvo de camisa).
+   - Bordes del cuerpo fila a fila.
+   - Cada manga: sólo los píxeles conectados con la sisa (descarta lazos o cinturones), su eje y su ancho a lo largo.
+   - Mangas caídas sobre el cuerpo: se detectan porque cerca del bajo el ancho salta al separarse los puños.
+3. **Medidas.** Largo de manga y de cuerpo, vuelo y bajo de camisa, en proporción al ancho de hombros. El corte (ajustado, regular, oversize), el escote o la capucha vienen de la ficha del producto (`hints`). Calibrado con prendas de receta conocida: error ≤ 0,07 en manga y largo.
+4. **Textura y mapeo.**
+   - La malla se evalúa sobre el maniquí canónico y cada vértice se proyecta en la foto fila a fila: cuello, hombros y bajo de la malla con los de la foto, y bordes con bordes.
+   - Las mangas se mapean a lo largo de su eje en la foto.
+   - La espalda, que la foto no enseña, se rellena con un parche de tela sin estampado repetido en espejo.
+   - Las UV son fijas: en el probador la malla se deforma con el cuerpo y la foto va con ella.
+
+La ficha de producto tiene una pestaña **Cómo se escanea** que muestra el recorte, las medidas detectadas y la textura generada.
+
+Laboratorio (solo desarrollo): pon fotos en `lab-photos/` (no se versiona) y abre `/lab.html?images=1&imgs=_lab/foto1.jpg,_lab/foto2.jpg` para ver cada paso y la prenda resultante desde tres ángulos. `/lab.html?mode=photos` regenera las fotos de demo de `public/catalog/`.
 
 ### Pipeline de un fotograma
 
@@ -77,6 +112,7 @@ Las capas técnicas del probador (icono de capas, arriba a la derecha) muestran 
 **Probado:**
 - Con imágenes de personas reales servidas como cámara falsa en Chromium.
 - Escenarios: cuerpo entero, brazos extendidos (yoga), primer plano con brazos cruzados, y en móvil (emulación de iPhone 13) con foto subida y captura.
+- El escáner con 15 fotos reales de producto de un dataset público de investigación (camisetas, blusas, polos, tirantes, manga larga; varias blancas sobre fondo blanco). No se incluyen en el repositorio por su licencia no comercial.
 
 **Lo que funciona bien:**
 - La prenda sigue la postura y los brazos.
@@ -88,7 +124,12 @@ Las capas técnicas del probador (icono de capas, arriba a la derecha) muestran 
 
 | Limitación | Causa | Camino en producción |
 |---|---|---|
-| Prendas paramétricas, no modelos reales | La prueba no tiene assets 3D | Pipeline de glTF con esqueleto exportados desde CLO3D / Marvelous Designer; la interfaz `update(BodyFrame)` se mantiene |
+| La espalda no es real | La foto solo enseña el delantero | Usar también la foto de espalda si la tienda la tiene (mismo método, mitad derecha del atlas) |
+| Las fotos de demo son renders | No hay fotos con licencia para el repositorio | Sustituir `public/catalog/*.jpg` por las fotos reales de la tienda |
+| Mangas pegadas al cuerpo en toda su longitud | No hay hueco que separe manga y cuerpo | Pedir la pose habitual de maniquí (brazos algo separados) o segmentación de partes con IA |
+| Cuellos camiseros, capuchas y escotes no se detectan | No se distinguen en la silueta | Vienen de la ficha del producto (`hints`); en producción, un clasificador |
+| Solo prendas superiores | Alcance de la prueba | Pantalones y faldas: misma técnica con la superficie de piernas |
+| Para máxima fidelidad, modelos 3D reales | Una foto no tiene la caída real de la tela | glTF con esqueleto desde CLO3D / Marvelous Designer (opción C); la interfaz `update(BodyFrame)` se mantiene |
 | En primeros planos sin caderas el ajuste empeora | El modelo de pose extrapola las caderas | Indicaciones en pantalla (ya incluidas) y ajuste con la máscara |
 | El contorno real necesita leer la máscara de la GPU | Algunas GPU no permiten leer texturas float | Se detecta y se desactiva solo; alternativa: leer la máscara con un shader propio |
 | Oclusión de manos con esferas | Aproximación geométrica | Usar la máscara de segmentación como mapa de oclusión por píxel |
@@ -100,11 +141,14 @@ Las capas técnicas del probador (icono de capas, arriba a la derecha) muestran 
 ## Hoja de ruta
 
 **Fase 0. Prueba técnica** (este repositorio):
+- Hecho: prendas 3D a partir de las fotos 2D de la tienda (opción B).
+- Pendiente: probar el escáner con las fotos reales de la tienda.
 - Pendiente: benchmark en dispositivos reales.
-- Pendiente: decidir la estrategia de assets 3D.
 
 **Fase 1. MVP:**
-- Ingesta de prendas glTF (validación, compresión Draco/meshopt, texturas KTX2, CDN).
+- Escaneo en backend al publicar un producto (mismo código, o segmentación con un modelo más grande) y caché del atlas en CDN.
+- Revisión rápida en el panel de la tienda: aceptar o corregir hombros, sisas y bajo.
+- Opcional: ingesta de prendas glTF para los productos estrella (validación, Draco/meshopt, KTX2).
 - Catálogo y analítica en backend (NestJS + PostgreSQL).
 - Widget embebible.
 

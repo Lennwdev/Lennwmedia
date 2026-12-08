@@ -1,9 +1,13 @@
 import type { FabricSpec, GarmentSpec } from '../engine/garment/spec';
+import type { ScanHints } from '../engine/scan/scanGarment';
 
 export interface Colorway {
   name: string;
+  /** Color de la muestra (swatch). */
   color: string;
   accent?: string;
+  /** Foto del producto. Si falta, se usa `catalog/<id>-<n>.jpg`. */
+  image?: string;
 }
 
 export interface Product {
@@ -16,8 +20,14 @@ export interface Product {
   badge?: string;
   sizes: string[];
   colorways: Colorway[];
-  shape: Omit<GarmentSpec, 'fabric'>;
-  fabric: Omit<FabricSpec, 'color' | 'accent'>;
+  /** Atributos de ficha que ayudan al escáner (cuello, capucha…). */
+  hints?: ScanHints;
+  /**
+   * Solo para la demo: receta con la que se generaron las fotos de ejemplo
+   * (`npm run catalog:photos`). Una tienda real no la necesita: basta la foto.
+   */
+  shape?: Omit<GarmentSpec, 'fabric'>;
+  fabric?: Omit<FabricSpec, 'color' | 'accent'>;
 }
 
 const SIZES = ['XS', 'S', 'M', 'L', 'XL'];
@@ -199,7 +209,9 @@ export const CATALOG: Product[] = [
 // Los objetos GarmentSpec se memorizan: el motor compara por referencia.
 const specCache = new Map<string, GarmentSpec>();
 
-export function garmentSpec(product: Product, colorIndex: number): GarmentSpec {
+/** Receta 3D de demostración (solo productos que la traen). */
+export function garmentSpec(product: Product, colorIndex: number): GarmentSpec | null {
+  if (!product.shape || !product.fabric) return null;
   const key = `${product.id}:${colorIndex}`;
   let spec = specCache.get(key);
   if (!spec) {
@@ -209,6 +221,28 @@ export function garmentSpec(product: Product, colorIndex: number): GarmentSpec {
   }
   return spec;
 }
+
+/** URL de la foto de producto de un color. */
+export function photoUrl(product: Product, colorIndex: number): string {
+  const c = product.colorways[colorIndex] ?? product.colorways[0];
+  return c.image ?? `${import.meta.env.BASE_URL}catalog/${product.id}-${colorIndex}.jpg`;
+}
+
+/** Lo que la ficha del producto le dice al escáner. */
+export function scanHints(product: Product): ScanHints {
+  const s = product.shape;
+  return {
+    fit: product.fit,
+    neckline: product.hints?.neckline ?? s?.neckline,
+    hood: product.hints?.hood ?? s?.hood,
+    placket: product.hints?.placket ?? s?.placket,
+    ribbedBands: product.hints?.ribbedBands ?? s?.ribbedBands,
+    sleeve: product.hints?.sleeve,
+  };
+}
+
+/** Identificador estable de producto + color (caché del escáner). */
+export const garmentId = (product: Product, colorIndex: number) => `${product.id}:${colorIndex}`;
 
 export const formatPrice = (n: number) =>
   new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR' }).format(n);

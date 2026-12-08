@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { ArmFrame, BodyFrame } from '../body';
-import { gridIndex, makeDynamicGeometry, sweepTube, TorsoShape, tubeUVs } from './geometry';
+import { gridIndex, makeDynamicGeometry, ringThetas, sweepTube, TorsoShape, tubeUVs } from './geometry';
 
 const ROWS = 20;
 const COLS = 32;
@@ -86,7 +86,7 @@ export class BodyProxy {
     const neckTop = body.head.clone().addScaledVector(body.up, -body.headRadius * 0.35);
     const neckCurve = new THREE.LineCurve3(neckBase, neckTop);
     const nAttr = this.neck.geometry.getAttribute('position') as THREE.BufferAttribute;
-    sweepTube(neckCurve, 6, 12, () => sw * 0.16, body.fwdTop, nAttr.array as Float32Array);
+    sweepTube(neckCurve, 6, ringThetas(12), () => sw * 0.16, body.fwdTop, nAttr.array as Float32Array);
     nAttr.needsUpdate = true;
     this.neck.geometry.computeVertexNormals();
 
@@ -100,9 +100,11 @@ export class BodyProxy {
   private updateArm(i: number, arm: ArmFrame, sw: number): void {
     const curve = new THREE.CatmullRomCurve3([arm.shoulder, arm.elbow, arm.wrist], false, 'centripetal');
     const attr = this.arms[i].geometry.getAttribute('position') as THREE.BufferAttribute;
-    const radius = (along: number) =>
-      along < 0.5 ? THREE.MathUtils.lerp(sw * 0.13, sw * 0.09, along * 2) : THREE.MathUtils.lerp(sw * 0.09, sw * 0.065, (along - 0.5) * 2);
-    sweepTube(curve, ARM_ROWS, ARM_COLS, radius, new THREE.Vector3(0, 0, 1), attr.array as Float32Array);
+    const radius = (row: number) => {
+      const along = row / (ARM_ROWS - 1);
+      return along < 0.5 ? THREE.MathUtils.lerp(sw * 0.13, sw * 0.09, along * 2) : THREE.MathUtils.lerp(sw * 0.09, sw * 0.065, (along - 0.5) * 2);
+    };
+    sweepTube(curve, ARM_ROWS, ringThetas(ARM_COLS), radius, new THREE.Vector3(0, 0, 1), attr.array as Float32Array);
     attr.needsUpdate = true;
     this.arms[i].geometry.computeVertexNormals();
     this.hands[i].position.copy(arm.hand);

@@ -1,6 +1,18 @@
 import * as THREE from 'three';
 import type { ArmFrame, BodyFrame } from '../body';
-import { gridIndex, makeDynamicGeometry, smoothstep, sweepTube, TorsoShape, tubeUVs, YOKE_SIGMA } from './geometry';
+import type { Garment, PhotoMapping, Side } from './garment';
+import {
+  gridIndex,
+  makeDynamicGeometry,
+  ringThetas,
+  smoothstep,
+  splitThetas,
+  stripIndex,
+  sweepTube,
+  TorsoShape,
+  tubeUVs,
+  YOKE_SIGMA,
+} from './geometry';
 import type { GarmentSpec } from './spec';
 import { getGarmentTextures } from './textures';
 
@@ -11,6 +23,44 @@ const SLEEVE_COLS = 28;
 const HOOD_ROWS = 22;
 const HOOD_COLS = 14;
 const COLLAR_ROWS = 4;
+/** Filas de la manga que quedan dentro del torso (raíz). */
+const SLEEVE_ROOT_ROWS = 4;
+
+/** q de cada fila de la manga: < 0 en la raíz, 0 en el hombro, 1 en el puño. */
+const SLEEVE_Q = Float32Array.from({ length: SLEEVE_ROWS }, (_, i) =>
+  i < SLEEVE_ROOT_ROWS ? -0.12 * (1 - i / SLEEVE_ROOT_ROWS) : (i - SLEEVE_ROOT_ROWS) / (SLEEVE_ROWS - 1 - SLEEVE_ROOT_ROWS),
+);
+
+/**
+ * Columnas del torso en dos tiras: delantera (u 0.25→0.75) y trasera
+ * (u 0.75→1.25), con los bordes duplicados para que cada una tenga su UV.
+ */
+const TORSO_LAYOUT = (() => {
+  const half = TORSO_COLS / 2;
+  const u: number[] = [];
+  const front: boolean[] = [];
+  for (let j = 0; j <= half; j++) {
+    u.push(0.25 + (j / half) * 0.5);
+    front.push(true);
+  }
+  for (let j = 0; j <= half; j++) {
+    u.push(0.75 + (j / half) * 0.5);
+    front.push(false);
+  }
+  return { u: Float32Array.from(u), front, strips: [half + 1, half + 1], stride: u.length };
+})();
+
+const atlasTextures = new WeakMap<HTMLCanvasElement, THREE.CanvasTexture>();
+function atlasTexture(canvas: HTMLCanvasElement): THREE.CanvasTexture {
+  let t = atlasTextures.get(canvas);
+  if (!t) {
+    t = new THREE.CanvasTexture(canvas);
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.anisotropy = 8;
+    atlasTextures.set(canvas, t);
+  }
+  return t;
+}
 
 /** Oscurece la cara interior de la tela (DoubleSide), como en una prenda real. */
 function patchInnerShading(mat: THREE.Material): void {
@@ -33,6 +83,21 @@ function fabricMaterial(spec: GarmentSpec, map: THREE.Texture, bump: THREE.Textu
     sheen: f.sheen,
     sheenRoughness: 0.75,
     sheenColor: new THREE.Color(f.color).lerp(new THREE.Color('#ffffff'), 0.5),
+    side: THREE.DoubleSide,
+  });
+  patchInnerShading(mat);
+  return mat;
+}
+
+/** Material para prendas escaneadas: la foto ya trae sus sombras y pliegues. */
+function photoMaterial(photo: PhotoMapping): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({
+    map: atlasTexture(photo.atlas),
+    // La foto ya trae su luz: se atenúa para no iluminarla dos veces.
+    color: new THREE.Color(0.84, 0.84, 0.84),
+    roughness: 0.88,
+    metalness: 0,
+    envMapIntensity: 0.6,
     side: THREE.DoubleSide,
   });
   patchInnerShading(mat);
@@ -65,7 +130,8 @@ function necklineStart(spec: GarmentSpec, u: number): number {
     // Sin manga: sisas profundas que dejan tirantes.
     const strap = spec.strapWidth ?? 0.06;
     const ds = Math.min(Math.abs(u - 0.25), Math.abs(u - 0.75));
-    s = Math.max(s, 0.36 * smoothstep(0.14 - strap * 0.5, 0.05, ds));
+    // (borde acotado: con tirantes anchos los bordes del smoothstep se invertirían)
+    s = Math.max(s, 0.36 * smoothstep(Math.max(0.08, 0.14 - strap * 0.5), 0.05, ds));
   }
   return s;
 }
@@ -92,27 +158,39 @@ export class GarmentRig {
   private sleeves: THREE.Mesh[] = [];
   private collar: THREE.Mesh | null = null;
   private hood: THREE.Mesh | null = null;
-  private bodyMat: THREE.MeshPhysicalMaterial;
-  private sleeveMat: THREE.MeshPhysicalMaterial;
+  private bodyMat: THREE.MeshStandardMaterial;
+  private sleeveMat: THREE.MeshStandardMaterial;
+  private sleeveThetas: Float32Array;
+  private sleeveStrips: number[];
+  private sleeveFront: boolean[];
   private torsoU: Float32Array;
   private torsoSigma: Float32Array;
   private spring: SpringState;
   private wireframe = false;
 
-  constructor(spec: GarmentSpec) {
+  constructor(garment: Garment) {
+    const spec = garment.spec;
+    const photo = garment.photo;
     this.spec = spec;
-    const tex = getGarmentTextures(spec);
-    this.bodyMat = fabricMaterial(spec, tex.bodyMap, tex.bodyBump);
-    this.sleeveMat = fabricMaterial(spec, tex.sleeveMap, tex.sleeveBump);
+    if (photo) {
+      this.bodyMat = photoMaterial(photo);
+      this.sleeveMat = this.bodyMat;
+    } else {
+      const tex = getGarmentTextures(spec);
+      this.bodyMat = fabricMaterial(spec, tex.bodyMap, tex.bodyBump);
+      this.sleeveMat = fabricMaterial(spec, tex.sleeveMap, tex.sleeveBump);
+    }
 
     // Torso: rejilla con σ de inicio/fin distinto por columna (escote, sisas, bajo).
-    const stride = TORSO_COLS + 1;
+    const { stride, strips } = TORSO_LAYOUT;
     const count = TORSO_ROWS * stride;
     this.torsoU = new Float32Array(count);
     this.torsoSigma = new Float32Array(count);
     const uv = new Float32Array(count * 2);
-    for (let j = 0; j <= TORSO_COLS; j++) {
-      const u = j / TORSO_COLS;
+    for (let j = 0; j < stride; j++) {
+      const uRaw = TORSO_LAYOUT.u[j];
+      const u = uRaw % 1;
+      const front = TORSO_LAYOUT.front[j];
       const s0 = necklineStart(spec, u);
       const s1 = hemEnd(spec, u);
       for (let i = 0; i < TORSO_ROWS; i++) {
@@ -121,18 +199,43 @@ export class GarmentRig {
         const sigma = THREE.MathUtils.lerp(s0, s1, Math.pow(i / (TORSO_ROWS - 1), 1.3));
         this.torsoU[k] = u;
         this.torsoSigma[k] = sigma;
-        uv[k * 2] = u;
-        uv[k * 2 + 1] = 1 - sigma;
+        const [tu, tv] = photo ? photo.torsoUV(u, sigma, front) : [uRaw, 1 - sigma];
+        uv[k * 2] = tu;
+        uv[k * 2 + 1] = tv;
       }
     }
-    this.torso = new THREE.Mesh(makeDynamicGeometry(count, gridIndex(TORSO_ROWS, TORSO_COLS), uv), this.bodyMat);
+    this.torso = new THREE.Mesh(makeDynamicGeometry(count, stripIndex(TORSO_ROWS, strips), uv), this.bodyMat);
     this.torso.frustumCulled = false;
     this.group.add(this.torso);
     this.spring = { pos: new Float32Array(count * 3), vel: new Float32Array(count * 3), ready: false };
 
+    if (photo) {
+      const split = splitThetas(SLEEVE_COLS);
+      this.sleeveThetas = split.thetas;
+      this.sleeveStrips = split.strips;
+      this.sleeveFront = split.front;
+    } else {
+      this.sleeveThetas = ringThetas(SLEEVE_COLS);
+      this.sleeveStrips = [SLEEVE_COLS + 1];
+      this.sleeveFront = [];
+    }
     if (spec.sleeve > 0) {
-      for (let s = 0; s < 2; s++) {
-        const g = makeDynamicGeometry(SLEEVE_ROWS * (SLEEVE_COLS + 1), gridIndex(SLEEVE_ROWS, SLEEVE_COLS), tubeUVs(SLEEVE_ROWS, SLEEVE_COLS));
+      const sides: Side[] = ['left', 'right'];
+      for (const side of sides) {
+        const cols = this.sleeveThetas.length;
+        let suv: Float32Array;
+        if (photo) {
+          suv = new Float32Array(SLEEVE_ROWS * cols * 2);
+          for (let i = 0; i < SLEEVE_ROWS; i++)
+            for (let j = 0; j < cols; j++) {
+              const [tu, tv] = photo.sleeveUV(side, SLEEVE_Q[i], this.sleeveThetas[j], this.sleeveFront[j]);
+              suv[(i * cols + j) * 2] = tu;
+              suv[(i * cols + j) * 2 + 1] = tv;
+            }
+        } else {
+          suv = tubeUVs(SLEEVE_ROWS, SLEEVE_COLS);
+        }
+        const g = makeDynamicGeometry(SLEEVE_ROWS * cols, stripIndex(SLEEVE_ROWS, this.sleeveStrips), suv);
         const m = new THREE.Mesh(g, this.sleeveMat);
         m.frustumCulled = false;
         this.sleeves.push(m);
@@ -142,16 +245,31 @@ export class GarmentRig {
     if (spec.neckline === 'collar') {
       const cuv = new Float32Array(COLLAR_ROWS * stride * 2);
       for (let i = 0; i < COLLAR_ROWS; i++)
-        for (let j = 0; j <= TORSO_COLS; j++) {
-          cuv[(i * stride + j) * 2] = j / TORSO_COLS;
-          cuv[(i * stride + j) * 2 + 1] = 0.98 - i * 0.03;
+        for (let j = 0; j < stride; j++) {
+          const uRaw = TORSO_LAYOUT.u[j];
+          const [tu, tv] = photo
+            ? photo.torsoUV(uRaw % 1, necklineStart(spec, uRaw % 1) + 0.01 * i, TORSO_LAYOUT.front[j])
+            : [uRaw, 0.98 - i * 0.03];
+          cuv[(i * stride + j) * 2] = tu;
+          cuv[(i * stride + j) * 2 + 1] = tv;
         }
-      this.collar = new THREE.Mesh(makeDynamicGeometry(COLLAR_ROWS * stride, gridIndex(COLLAR_ROWS, TORSO_COLS), cuv), this.bodyMat);
+      this.collar = new THREE.Mesh(makeDynamicGeometry(COLLAR_ROWS * stride, stripIndex(COLLAR_ROWS, strips), cuv), this.bodyMat);
       this.collar.frustumCulled = false;
       this.group.add(this.collar);
     }
     if (spec.hood) {
-      const g = makeDynamicGeometry(HOOD_ROWS * (HOOD_COLS + 1), gridIndex(HOOD_ROWS, HOOD_COLS), tubeUVs(HOOD_ROWS, HOOD_COLS));
+      let huv = tubeUVs(HOOD_ROWS, HOOD_COLS);
+      if (photo) {
+        // La capucha va a la espalda: toma la tela de la parte trasera del atlas.
+        huv = new Float32Array(huv.length);
+        for (let i = 0; i < HOOD_ROWS; i++)
+          for (let j = 0; j <= HOOD_COLS; j++) {
+            const [tu, tv] = photo.torsoUV(0.8 + 0.4 * (j / HOOD_COLS), 0.05 + 0.3 * (i / HOOD_ROWS), false);
+            huv[(i * (HOOD_COLS + 1) + j) * 2] = tu;
+            huv[(i * (HOOD_COLS + 1) + j) * 2 + 1] = tv;
+          }
+      }
+      const g = makeDynamicGeometry(HOOD_ROWS * (HOOD_COLS + 1), gridIndex(HOOD_ROWS, HOOD_COLS), huv);
       this.hood = new THREE.Mesh(g, this.bodyMat);
       this.hood.frustumCulled = false;
       this.group.add(this.hood);
@@ -265,21 +383,29 @@ export class GarmentRig {
     }
     const curve = new THREE.CatmullRomCurve3(pts, false, 'centripetal');
     const total = curve.getLength();
+    // Fracción de la curva para cada fila: la raíz ocupa el primer tramo y el
+    // resto se reparte desde el hombro hasta el puño (q = 0..1). Así las UV son
+    // fijas aunque cambie la postura.
+    const rootFrac = THREE.MathUtils.clamp(rootLen / Math.max(1e-3, total), 0, 0.6);
+    const fractions = new Float32Array(SLEEVE_ROWS);
+    for (let i = 0; i < SLEEVE_ROWS; i++) {
+      fractions[i] = i < SLEEVE_ROOT_ROWS ? (rootFrac * i) / SLEEVE_ROOT_ROWS : rootFrac + SLEEVE_Q[i] * (1 - rootFrac);
+    }
 
     const u1 = new THREE.Vector3().subVectors(arm.elbow, arm.shoulder).normalize();
     const u2 = new THREE.Vector3().subVectors(arm.wrist, arm.elbow).normalize();
     const bend = Math.acos(THREE.MathUtils.clamp(u1.dot(u2), -1, 1)) / (Math.PI / 2);
     const short = spec.sleeve < 0.5;
 
-    const radiusAt = (along: number, theta: number) => {
-      const dist = along * total - rootLen; // distancia desde el hombro
-      const a = dist / armLen; // 0 hombro .. 1 muñeca
+    const radiusAt = (row: number, theta: number) => {
+      const q = SLEEVE_Q[row];
+      const a = q * spec.sleeve; // fracción del brazo desde el hombro (0 hombro .. 1 muñeca)
       let r: number;
-      if (a < 0) r = sw * 0.18;
+      if (q < 0) r = sw * 0.18;
       else if (a < elbowFrac) r = THREE.MathUtils.lerp(sw * 0.17, sw * 0.13, a / elbowFrac);
       else r = THREE.MathUtils.lerp(sw * 0.13, sw * 0.1, (a - elbowFrac) / (1 - elbowFrac));
       r = r * (1 + e * 1.3) + spec.dropShoulder * sw * 0.03;
-      if (short) r *= 1 + 0.1 * smoothstep(0.7, 1, along);
+      if (short) r *= 1 + 0.1 * smoothstep(0.7, 1, q);
       // Arrugas en el codo al doblar el brazo y fruncido en la muñeca.
       const elbowWave = Math.exp(-Math.pow((a - elbowFrac) / 0.07, 2));
       r += sw * 0.014 * bend * elbowWave * Math.sin(a * 90 + theta * 2);
@@ -288,7 +414,7 @@ export class GarmentRig {
     };
 
     const attr = mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
-    sweepTube(curve, SLEEVE_ROWS, SLEEVE_COLS, radiusAt, body.fwdTop, attr.array as Float32Array);
+    sweepTube(curve, SLEEVE_ROWS, this.sleeveThetas, radiusAt, body.fwdTop, attr.array as Float32Array, fractions);
     attr.needsUpdate = true;
     mesh.geometry.computeVertexNormals();
   }
@@ -301,9 +427,9 @@ export class GarmentRig {
     const base = new THREE.Vector3();
     const radial = new THREE.Vector3();
     const p = new THREE.Vector3();
-    const stride = TORSO_COLS + 1;
-    for (let j = 0; j <= TORSO_COLS; j++) {
-      const u = j / TORSO_COLS;
+    const stride = TORSO_LAYOUT.stride;
+    for (let j = 0; j < stride; j++) {
+      const u = TORSO_LAYOUT.u[j] % 1;
       const sigma = necklineStart(this.spec, u);
       this.shape.eval(u, sigma, base, radial);
       const front = smoothstep(0.2, 0.03, Math.abs(u - 0.5));
@@ -350,8 +476,8 @@ export class GarmentRig {
     sweepTube(
       curve,
       HOOD_ROWS,
-      HOOD_COLS,
-      (along) => sw * (0.015 + 0.09 * Math.pow(Math.sin(Math.PI * along), 1.6)),
+      ringThetas(HOOD_COLS),
+      (row) => sw * (0.015 + 0.09 * Math.pow(Math.sin((Math.PI * row) / (HOOD_ROWS - 1)), 1.6)),
       body.up,
       attr.array as Float32Array,
     );
@@ -364,6 +490,6 @@ export class GarmentRig {
       if (o instanceof THREE.Mesh) o.geometry.dispose();
     });
     this.bodyMat.dispose();
-    this.sleeveMat.dispose();
+    if (this.sleeveMat !== this.bodyMat) this.sleeveMat.dispose();
   }
 }
