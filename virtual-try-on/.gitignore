@@ -1,0 +1,6 @@
+node_modules
+dist
+# Generados por scripts/copy-assets.mjs (postinstall)
+public/mediapipe
+public/models
+*.local
