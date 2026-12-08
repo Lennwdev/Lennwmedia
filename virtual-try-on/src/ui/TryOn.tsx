@@ -27,6 +27,15 @@ const DEBUG_LABELS: [keyof DebugFlags, string, string][] = [
   ['mask', 'Silueta', 'Segmentación persona / fondo'],
 ];
 
+// Dentro de un iframe aislado (p. ej. una vista previa) el navegador bloquea la cámara.
+const EMBEDDED = (() => {
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+})();
+
 const PHASE_TEXT: Record<string, string> = {
   'loading-model': 'Cargando el modelo de cuerpo 3D…',
   'starting-source': 'Iniciando la cámara…',
@@ -182,7 +191,7 @@ export function TryOn({ product, color, onChange, onClose, onAddToCart }: Props)
         <div className="tryon-center">
           <div className="consent glass">
             <IconShield width={36} height={36} />
-            <h2>Pruébatelo con tu cámara</h2>
+            <h2>{EMBEDDED ? 'Pruébatelo con una foto' : 'Pruébatelo con tu cámara'}</h2>
             <p>
               Detectamos tu postura y la forma de tu torso <strong>en este dispositivo</strong>. Ninguna imagen se envía ni se
               guarda.
@@ -191,12 +200,26 @@ export function TryOn({ product, color, onChange, onClose, onAddToCart }: Props)
               <li>Colócate a 1,5–2 m, con el torso a la vista.</li>
               <li>Mejor con buena luz y fondo despejado.</li>
             </ul>
-            <button className="btn btn-primary wide" onClick={() => start({ kind: 'camera', facingMode: facing })}>
-              <IconCamera /> Activar cámara
-            </button>
-            <button className="btn btn-ghost-light wide" onClick={() => fileRef.current?.click()}>
-              <IconUpload /> Subir una foto o vídeo
-            </button>
+            {EMBEDDED ? (
+              <>
+                <button className="btn btn-primary wide" onClick={() => fileRef.current?.click()}>
+                  <IconUpload /> Subir una foto o vídeo
+                </button>
+                <p className="note">
+                  En esta vista previa el navegador bloquea la cámara. Usa una foto de cuerpo entero o de cintura para arriba, o
+                  ejecuta la app en local para probar con la cámara en tiempo real.
+                </p>
+              </>
+            ) : (
+              <>
+                <button className="btn btn-primary wide" onClick={() => start({ kind: 'camera', facingMode: facing })}>
+                  <IconCamera /> Activar cámara
+                </button>
+                <button className="btn btn-ghost-light wide" onClick={() => fileRef.current?.click()}>
+                  <IconUpload /> Subir una foto o vídeo
+                </button>
+              </>
+            )}
           </div>
         </div>
       )}

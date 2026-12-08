@@ -10,7 +10,8 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "typecheck": "tsc",
-    "postinstall": "node scripts/copy-assets.mjs"
+    "postinstall": "node scripts/copy-assets.mjs",
+    "build:portable": "npm run build && node scripts/build-portable.mjs"
   },
   "dependencies": {
     "@mediapipe/tasks-vision": "^1.3.0",

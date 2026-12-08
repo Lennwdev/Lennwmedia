@@ -536,6 +536,10 @@ h3 {
   color: #d6d2cb;
   line-height: 1.5;
 }
+.consent .note {
+  font-size: 13px;
+  color: #b9b5ae;
+}
 .consent ul {
   margin: 0;
   padding-left: 18px;

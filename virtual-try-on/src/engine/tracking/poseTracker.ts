@@ -28,6 +28,31 @@ const REMOTE_WASM = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MEDI
 const REMOTE_MODEL = (v: ModelVariant) =>
   `https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_${v}/float16/latest/pose_landmarker_${v}.task`;
 
+/**
+ * Busca el modelo servido junto a la app: primero el `.task` original y, si el
+ * hosting no admite ese formato, una copia en base64 (`.task.b64.txt`, la genera
+ * `npm run build:portable`). Devuelve null si no hay ninguno.
+ */
+async function loadLocalModel(stem: string): Promise<{ modelAssetPath?: string; modelAssetBuffer?: Uint8Array } | null> {
+  try {
+    const res = await fetch(`${stem}.task`, { method: 'HEAD' });
+    const type = res.headers.get('content-type') ?? '';
+    if (res.ok && !type.includes('text/html')) return { modelAssetPath: `${stem}.task` };
+  } catch {
+    /* sigue con la copia base64 */
+  }
+  try {
+    const res = await fetch(`${stem}.task.b64.txt`);
+    if (!res.ok) return null;
+    const bin = atob((await res.text()).trim());
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return { modelAssetBuffer: bytes };
+  } catch {
+    return null;
+  }
+}
+
 const copyLandmarks = (src: { x: number; y: number; z: number; visibility?: number }[]): Landmark[] =>
   src.map((l) => ({ x: l.x, y: l.y, z: l.z, visibility: l.visibility ?? 1 }));
 
@@ -61,19 +86,23 @@ export class PoseTracker {
 
   async init(variant: ModelVariant, forceCPU = false): Promise<void> {
     const base = import.meta.env.BASE_URL;
-    let attempts: Array<{ wasm: string; model: string; delegate: 'GPU' | 'CPU' }> = [
-      { wasm: `${base}mediapipe/wasm`, model: `${base}models/pose_landmarker_${variant}.task`, delegate: 'GPU' },
-      { wasm: `${base}mediapipe/wasm`, model: `${base}models/pose_landmarker_${variant}.task`, delegate: 'CPU' },
-      { wasm: REMOTE_WASM, model: REMOTE_MODEL(variant), delegate: 'GPU' },
-      { wasm: REMOTE_WASM, model: REMOTE_MODEL(variant), delegate: 'CPU' },
-    ];
+    const localWasm = `${base}mediapipe/wasm`;
+    const localModel = await loadLocalModel(`${base}models/pose_landmarker_${variant}`);
+    type Attempt = { wasm: string; model: { modelAssetPath?: string; modelAssetBuffer?: Uint8Array }; delegate: 'GPU' | 'CPU' };
+    let attempts: Attempt[] = [];
+    for (const delegate of ['GPU', 'CPU'] as const) {
+      if (localModel) attempts.push({ wasm: localWasm, model: localModel, delegate });
+    }
+    for (const delegate of ['GPU', 'CPU'] as const) {
+      attempts.push({ wasm: REMOTE_WASM, model: { modelAssetPath: REMOTE_MODEL(variant) }, delegate });
+    }
     if (forceCPU) attempts = attempts.filter((a) => a.delegate === 'CPU');
     let lastError: unknown;
     for (const attempt of attempts) {
       try {
         const fileset = await FilesetResolver.forVisionTasks(attempt.wasm);
         this.landmarker = await PoseLandmarker.createFromOptions(fileset, {
-          baseOptions: { modelAssetPath: attempt.model, delegate: attempt.delegate },
+          baseOptions: { ...attempt.model, delegate: attempt.delegate },
           runningMode: 'VIDEO',
           numPoses: 1,
           minPoseDetectionConfidence: 0.5,
@@ -85,7 +114,7 @@ export class PoseTracker {
         return;
       } catch (err) {
         lastError = err;
-        console.warn('[PoseTracker] intento fallido', attempt, err);
+        console.warn('[PoseTracker] intento fallido', attempt.wasm, attempt.delegate, err);
       }
     }
     throw lastError instanceof Error ? lastError : new Error('No se pudo cargar el modelo de pose');
